@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MyMiniMind - Local Photo Vault</title>
+<style>
+  body {
+    margin:0;
+    font-family: 'Helvetica Neue', Arial, sans-serif;
+    background: #feffee;
+    color: #111;
+    font-family: 'Times New Roman', Times, serif;
+    font-weight: 300;
+    letter-spacing: -2px;
+  }
+
+  #fileInput{
+    background-color: #11111100;
+    border-radius: 25px;
+    border: 1px solid black;
+  }
+
+  header {
+    display:flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 16px 24px;
+    background: #6d6d6d00;
+    position: sticky;
+    top:0;
+    z-index:10;
+  }
+
+  header h1 {
+    font-weight: 300;
+    font-size: 1.4rem;
+  }
+
+  .upload-section {
+    display: flex;
+    gap:12px;
+    align-items: center;
+  }
+
+  input[type="file"] {
+    display:block;
+    border-radius: 8px;
+    padding: 6px 10px;
+    border:1px solid #ccc;
+    cursor:pointer;
+    background: white;
+  }
+
+  button {
+    padding: 8px 14px;
+    background: #111;
+    color:#fff;
+    border:none;
+    border-radius:8px;
+    cursor:pointer;
+    font-weight:500;
+    transition: all 0.2s;
+  }
+
+  button:hover {
+    background: #333;
+  }
+
+  main {
+    padding: 24px;
+  }
+
+  #gallery {
+    display:grid;
+    grid-template-columns: repeat(auto-fill, minmax(160px,1fr));
+    gap:16px;
+  }
+
+  .card {
+    background:#ffffff00;
+    border-radius:12px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.06);
+    overflow:hidden;
+    border: 1px solid black;
+    display:flex;
+    flex-direction:column;
+    transition: transform 0.2s, box-shadow 0.2s;
+    cursor:pointer;
+    position: relative;
+  }
+
+  .card:hover {
+    transform: translateY(-4px);
+    box-shadow:0 8px 20px rgba(0,0,0,0.12);
+  }
+
+  .card img {
+    width:100%;
+    height:160px;
+    object-fit:cover;
+  }
+
+  .card .meta {
+    padding: 8px 12px;
+    display:flex;
+    justify-content: space-between;
+    align-items: center;
+    font-weight: 300;
+    font-size: 0.85rem;
+  }
+
+  .card button {
+    background:#e74c3c;
+    color:#fff;
+    padding:4px 8px;
+    font-size:0.75rem;
+    border-radius:6px;
+    border:none;
+    cursor:pointer;
+    font-weight:400;
+  }
+
+  .card button:hover {
+    background:#c0392b;
+  }
+
+</style>
+</head>
+<body>
+<header>
+  <h1>MyMiniMind</h1>
+  <div class="upload-section">
+    <input type="file" id="fileInput" accept="image/*" multiple>
+    <button id="saveBtn">Save</button>
+  </div>
+</header>
+
+<main>
+  <div id="gallery"></div>
+</main>
+
+<script>
+  // IndexedDB setup
+  const DB_NAME = "mymind-mini";
+  const DB_STORE = "photos";
+  const DB_VERSION = 1;
+  let db;
+
+  function openDB() {
+    return new Promise((resolve, reject)=>{
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = e=>{
+        const d = e.target.result;
+        if(!d.objectStoreNames.contains(DB_STORE)){
+          d.createObjectStore(DB_STORE,{keyPath:'id', autoIncrement:true});
+        }
+      };
+      req.onsuccess = e => { db = e.target.result; resolve(db);}
+      req.onerror = e => reject(e.target.error);
+    });
+  }
+
+  function addPhoto(blob, filename=''){
+    return new Promise((resolve,reject)=>{
+      const tx = db.transaction(DB_STORE,'readwrite');
+      const store = tx.objectStore(DB_STORE);
+      const item = {blob, filename, created: Date.now()};
+      const req = store.add(item);
+      req.onsuccess = ()=>resolve(req.result);
+      req.onerror = ()=>reject(req.error);
+    });
+  }
+
+  function getAllPhotos(){
+    return new Promise((resolve,reject)=>{
+      const tx = db.transaction(DB_STORE,'readonly');
+      const store = tx.objectStore(DB_STORE);
+      const req = store.getAll();
+      req.onsuccess = ()=>resolve(req.result);
+      req.onerror = ()=>reject(req.error);
+    });
+  }
+
+  function deletePhoto(id){
+    return new Promise((resolve,reject)=>{
+      const tx = db.transaction(DB_STORE,'readwrite');
+      const store = tx.objectStore(DB_STORE);
+      const req = store.delete(id);
+      req.onsuccess = ()=>resolve();
+      req.onerror = ()=>reject(req.error);
+    });
+  }
+
+  // Resize/compress
+  async function resizeImage(file, maxSize=1024, quality=0.8){
+    return new Promise((resolve,reject)=>{
+      const img = new Image();
+      img.onload = ()=>{
+        const canvas = document.createElement('canvas');
+        let {width,height} = img;
+        if(width>height){
+          if(width>maxSize){ height *= maxSize/width; width=maxSize; }
+        } else {
+          if(height>maxSize){ width *= maxSize/height; height=maxSize; }
+        }
+        canvas.width = width; canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img,0,0,width,height);
+        canvas.toBlob(blob=>{
+          if(!blob) return reject(new Error('Failed to compress image'));
+          resolve(blob);
+        },'image/jpeg',quality);
+      }
+      img.onerror = reject;
+      img.src = URL.createObjectURL(file);
+    });
+  }
+
+  // UI
+  const fileInput = document.getElementById('fileInput');
+  const saveBtn = document.getElementById('saveBtn');
+  const gallery = document.getElementById('gallery');
+  let selectedFiles = [];
+
+  fileInput.addEventListener('change',e=>{
+    selectedFiles = Array.from(e.target.files || []);
+    renderPreview(selectedFiles);
+  });
+
+  saveBtn.addEventListener('click', async ()=>{
+    if(!selectedFiles.length) return alert('Select at least one photo');
+    saveBtn.disabled=true;
+    try{
+      for(const file of selectedFiles){
+        const blob = await resizeImage(file,1024,0.8);
+        await addPhoto(blob,file.name||'');
+      }
+      selectedFiles=[];
+      fileInput.value='';
+      await refreshGallery();
+    }catch(err){
+      console.error(err);
+      alert('Error saving: '+(err && err.message));
+    } finally{ saveBtn.disabled=false;}
+  });
+
+  function renderPreview(tempFiles=[]){
+    refreshGallery(tempFiles);
+  }
+
+  async function refreshGallery(tempFiles=[]){
+    const saved = await getAllPhotos();
+    gallery.innerHTML='';
+    for(const file of tempFiles){
+      const url = URL.createObjectURL(file);
+      gallery.appendChild(makeCard({temp:true,url,name:file.name||'Selected'}));
+    }
+    for(const rec of saved.reverse()){
+      const url = URL.createObjectURL(rec.blob);
+      gallery.appendChild(makeCard({id:rec.id,url,name:rec.filename||'',created:rec.created}));
+    }
+  }
+
+  function makeCard({id=null,url,name='',created=0,temp=false}){
+    const el = document.createElement('div');
+    el.className='card';
+    el.innerHTML=`
+      <img src="${url}" alt="${name}">
+      <div class="meta">
+        <small>${name|| (created? new Date(created).toLocaleDateString():'')}</small>
+        <div style="display:flex; gap:6px;">
+          ${temp? '' : `<button data-action="download" data-id="${id}">Download</button>
+          <button data-action="delete" data-id="${id}">Delete</button>`}
+        </div>
+      </div>
+    `;
+    el.addEventListener('click', async ev=>{
+      const btn = ev.target.closest('button'); if(!btn) return;
+      const action = btn.dataset.action; const id = Number(btn.dataset.id);
+      if(action==='delete'){
+        if(!confirm('Delete this photo?')) return;
+        await deletePhoto(id);
+        await refreshGallery();
+      } else if(action==='download'){
+        const a = document.createElement('a');
+        a.href = url; a.download=name||`photo-${id}.jpg`;
+        document.body.appendChild(a); a.click(); a.remove();
+      }
+    });
+    return el;
+  }
+
+  (async function init(){ await openDB(); await refreshGallery(); })();
+
+</script>
+</body>
+</html>
